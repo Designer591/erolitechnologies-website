@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ArrowUpRight, CheckCircle2, Info, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import StatusBadge from "./StatusBadge.jsx";
+import LazyImage from "./LazyImage.jsx";
 
 export default function ProductMockupModal({ product, onClose }) {
   const [activeTab, setActiveTab] = useState(0);
@@ -129,7 +130,7 @@ export default function ProductMockupModal({ product, onClose }) {
 
         {product.screenshot_url ? (
           <div className="product-preview-box" style={{ marginBottom: 18 }}>
-            <img src={product.screenshot_url} alt={`${product.name} demonstration screenshot`} />
+            <LazyImage src={product.screenshot_url} alt={`${product.name} demonstration screenshot`} />
           </div>
         ) : (
           <div className="product-preview-box" style={{ marginBottom: 18 }}>

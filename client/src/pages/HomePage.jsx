@@ -23,6 +23,7 @@ import Reveal from "../components/Reveal.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 import ProductMockupModal from "../components/ProductMockupModal.jsx";
 import EnquiryForm from "../components/EnquiryForm.jsx";
+import LazyImage from "../components/LazyImage.jsx";
 
 const WHY_CHOOSE = [
   {
@@ -423,6 +424,13 @@ export default function HomePage() {
           <div className="grid-3">
             {featuredPortfolio.map((proj) => (
               <article className="card" key={proj.slug || proj.title} style={{ display: "flex", flexDirection: "column" }}>
+                {proj.cover_image_url && (
+                  <LazyImage
+                    src={proj.cover_image_url}
+                    alt={proj.title}
+                    style={{ width: "100%", height: 165, objectFit: "cover", borderRadius: 8, marginBottom: 14 }}
+                  />
+                )}
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
                   <span style={{ fontSize: 11, fontWeight: 800, color: "var(--blue-500)", textTransform: "uppercase" }}>
                     {proj.category}

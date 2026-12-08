@@ -1,27 +1,24 @@
-import { query } from "../config/database.js";
+import pool from "../config/database.js";
 
-export async function upsertCustomerFromSubmission({ name, email, phone = null, organisation = null }) {
+/**
+ * Atomically inserts or updates a customer record in a single SQL query
+ * (avoids separate SELECT + INSERT/UPDATE round trips).
+ */
+export async function upsertCustomerFromSubmission(
+  { name, email, phone = null, organisation = null },
+  executor = pool
+) {
   const normalizedEmail = email.trim().toLowerCase();
-  const existing = await query("SELECT id, name, phone, organisation FROM customers WHERE email = ? LIMIT 1", [
-    normalizedEmail
-  ]);
-
-  if (existing.length > 0) {
-    const current = existing[0];
-    await query(
-      `UPDATE customers
-       SET name = COALESCE(?, name),
-           phone = COALESCE(?, phone),
-           organisation = COALESCE(?, organisation)
-       WHERE id = ?`,
-      [name || current.name, phone || current.phone, organisation || current.organisation, current.id]
-    );
-    return current.id;
-  }
-
-  const result = await query(
-    `INSERT INTO customers (name, email, phone, organisation) VALUES (?, ?, ?, ?)`,
+  const [result] = await executor.execute(
+    `INSERT INTO customers (name, email, phone, organisation)
+     VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       id = LAST_INSERT_ID(id),
+       name = COALESCE(NULLIF(VALUES(name), ''), name),
+       phone = COALESCE(VALUES(phone), phone),
+       organisation = COALESCE(VALUES(organisation), organisation)`,
     [name, normalizedEmail, phone, organisation]
   );
+
   return result.insertId;
 }

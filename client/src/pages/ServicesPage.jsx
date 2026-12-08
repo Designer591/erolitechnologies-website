@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, CheckCircle2, MessageCircle } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, MessageCircle, Search } from "lucide-react";
 import { useSiteData } from "../hooks/useSiteData.jsx";
 import { usePageMeta } from "../hooks/usePageMeta.js";
 import IconByName from "../components/IconByName.jsx";
@@ -8,6 +8,7 @@ import IconByName from "../components/IconByName.jsx";
 export default function ServicesPage() {
   const { services, buildWhatsAppUrl } = useSiteData();
   const [selectedCategory, setSelectedCategory] = useState("All");
+  const [searchTerm, setSearchTerm] = useState("");
 
   usePageMeta(
     "Services | Software, School Systems, Websites & IT Support | EROLITECHNOLOGIES",
@@ -20,9 +21,17 @@ export default function ServicesPage() {
   }, [services]);
 
   const filtered = useMemo(() => {
-    if (selectedCategory === "All") return services;
-    return services.filter((s) => s.category === selectedCategory);
-  }, [services, selectedCategory]);
+    const q = searchTerm.trim().toLowerCase();
+    return services.filter((s) => {
+      if (selectedCategory !== "All" && s.category !== selectedCategory) return false;
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.short_description.toLowerCase().includes(q) ||
+        s.target_customers.toLowerCase().includes(q)
+      );
+    });
+  }, [services, selectedCategory, searchTerm]);
 
   return (
     <>
@@ -42,17 +51,37 @@ export default function ServicesPage() {
 
       <section className="section">
         <div className="container">
-          <div className="filter-pills" role="tablist" aria-label="Filter services by category">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                className={`filter-pill ${selectedCategory === cat ? "active" : ""}`}
-                onClick={() => setSelectedCategory(cat)}
-              >
-                {cat}
-              </button>
-            ))}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 14, justifyContent: "space-between", alignItems: "center", marginBottom: 26 }}>
+            <div className="filter-pills" style={{ marginBottom: 0 }} role="tablist" aria-label="Filter services by category">
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`filter-pill ${selectedCategory === cat ? "active" : ""}`}
+                  onClick={() => setSelectedCategory(cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ position: "relative", minWidth: 240 }}>
+              <Search size={15} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "var(--ink-400)" }} />
+              <input
+                type="search"
+                aria-label="Search services"
+                placeholder="Search services..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "9px 12px 9px 34px",
+                  borderRadius: 999,
+                  border: "1px solid var(--line-mid)",
+                  fontSize: 13
+                }}
+              />
+            </div>
           </div>
 
           <div style={{ display: "grid", gap: 24 }}>
@@ -124,6 +153,11 @@ export default function ServicesPage() {
                 </div>
               </article>
             ))}
+            {filtered.length === 0 && (
+              <div className="card" style={{ textAlign: "center", color: "var(--ink-500)" }}>
+                No services match your search filter.
+              </div>
+            )}
           </div>
         </div>
       </section>

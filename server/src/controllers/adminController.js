@@ -10,39 +10,21 @@ import {
   serviceSchema,
   settingsUpdateSchema
 } from "../validators/schemas.js";
-import { parseJsonArray, slugify } from "../utils/jsonHelpers.js";
+import { slugify } from "../utils/jsonHelpers.js";
+import {
+  attachImagesToProjects,
+  buildIndexedSearchClause,
+  mapPortfolio,
+  mapProduct,
+  mapService
+} from "../utils/catalogQueries.js";
 import { logActivity } from "../services/activityLogService.js";
 import { streamQuotationPdf } from "../services/pdfService.js";
+import { appCache, CACHE_PREFIXES } from "../services/cacheService.js";
 import { getSettingsMap } from "./publicController.js";
 
-function mapAdminService(row) {
-  return {
-    ...row,
-    is_featured: Boolean(row.is_featured),
-    is_active: Boolean(row.is_active),
-    problems_solved: parseJsonArray(row.problems_solved),
-    deliverables: parseJsonArray(row.deliverables)
-  };
-}
-
-function mapAdminProduct(row) {
-  return {
-    ...row,
-    is_featured: Boolean(row.is_featured),
-    is_active: Boolean(row.is_active),
-    features: parseJsonArray(row.features)
-  };
-}
-
-function mapAdminPortfolio(row, images = []) {
-  return {
-    ...row,
-    is_demo: Boolean(row.is_demo),
-    is_featured: Boolean(row.is_featured),
-    is_active: Boolean(row.is_active),
-    tech_stack: parseJsonArray(row.tech_stack),
-    images
-  };
+function invalidatePublicCatalogCache(...extraPrefixes) {
+  appCache.invalidatePrefixes([CACHE_PREFIXES.SITE, ...extraPrefixes]);
 }
 
 export const getDashboardStats = asyncHandler(async (_req, res) => {
@@ -102,7 +84,7 @@ export const getDashboardStats = asyncHandler(async (_req, res) => {
 
 // --- Enquiries ---
 export const listEnquiries = asyncHandler(async (req, res) => {
-  const { status, type } = req.query;
+  const { status, type, q } = req.query;
   const conditions = [];
   const params = [];
 
@@ -113,6 +95,16 @@ export const listEnquiries = asyncHandler(async (req, res) => {
   if (type && type !== "all") {
     conditions.push("e.enquiry_type = ?");
     params.push(String(type));
+  }
+
+  const search = buildIndexedSearchClause(
+    q,
+    ["e.reference_code", "e.name", "e.email", "e.organisation", "e.service_name"],
+    ["e.reference_code", "e.name", "e.email", "e.organisation", "e.service_name", "e.message"]
+  );
+  if (search) {
+    conditions.push(search.sql);
+    params.push(...search.params);
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -151,20 +143,38 @@ export const updateEnquiry = asyncHandler(async (req, res) => {
     ipAddress: req.ip
   });
 
-  const [updated] = await query("SELECT * FROM enquiries WHERE id = ?", [id]);
+  const [updated] = await query(
+    `SELECT e.*, a.full_name AS assigned_admin_name
+     FROM enquiries e
+     LEFT JOIN admins a ON a.id = e.assigned_admin_id
+     WHERE e.id = ? LIMIT 1`,
+    [id]
+  );
   res.json({ enquiry: updated });
 });
 
 // --- Quotations ---
 export const listQuotations = asyncHandler(async (req, res) => {
-  const { status } = req.query;
+  const { status, q } = req.query;
+  const conditions = [];
   const params = [];
-  let whereClause = "";
+
   if (status && status !== "all") {
-    whereClause = "WHERE q.status = ?";
+    conditions.push("q.status = ?");
     params.push(String(status));
   }
 
+  const search = buildIndexedSearchClause(
+    q,
+    ["q.quote_number", "q.client_name", "q.client_email", "q.organisation", "q.service_name"],
+    ["q.quote_number", "q.client_name", "q.client_email", "q.organisation", "q.service_name", "q.requirements"]
+  );
+  if (search) {
+    conditions.push(search.sql);
+    params.push(...search.params);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
   const quotations = await query(
     `SELECT q.*, a.full_name AS approved_by_name
      FROM quotations q
@@ -221,7 +231,13 @@ export const updateQuotation = asyncHandler(async (req, res) => {
     ipAddress: req.ip
   });
 
-  const [updated] = await query("SELECT * FROM quotations WHERE id = ?", [id]);
+  const [updated] = await query(
+    `SELECT q.*, a.full_name AS approved_by_name
+     FROM quotations q
+     LEFT JOIN admins a ON a.id = q.approved_by_admin_id
+     WHERE q.id = ? LIMIT 1`,
+    [id]
+  );
   res.json({ quotation: updated });
 });
 
@@ -247,7 +263,7 @@ export const exportQuotationPdf = asyncHandler(async (req, res) => {
 // --- Services ---
 export const listAdminServices = asyncHandler(async (_req, res) => {
   const rows = await query("SELECT * FROM services ORDER BY display_order ASC, id ASC");
-  res.json({ services: rows.map(mapAdminService) });
+  res.json({ services: rows.map(mapService) });
 });
 
 export const createService = asyncHandler(async (req, res) => {
@@ -275,6 +291,8 @@ export const createService = asyncHandler(async (req, res) => {
     ]
   );
 
+  invalidatePublicCatalogCache(CACHE_PREFIXES.SERVICES);
+
   await logActivity({
     adminId: req.admin.id,
     action: "service_created",
@@ -285,7 +303,7 @@ export const createService = asyncHandler(async (req, res) => {
   });
 
   const [created] = await query("SELECT * FROM services WHERE id = ?", [result.insertId]);
-  res.status(201).json({ service: mapAdminService(created) });
+  res.status(201).json({ service: mapService(created) });
 });
 
 export const updateService = asyncHandler(async (req, res) => {
@@ -317,6 +335,8 @@ export const updateService = asyncHandler(async (req, res) => {
     ]
   );
 
+  invalidatePublicCatalogCache(CACHE_PREFIXES.SERVICES);
+
   await logActivity({
     adminId: req.admin.id,
     action: "service_updated",
@@ -327,7 +347,7 @@ export const updateService = asyncHandler(async (req, res) => {
   });
 
   const [updated] = await query("SELECT * FROM services WHERE id = ?", [id]);
-  res.json({ service: mapAdminService(updated) });
+  res.json({ service: mapService(updated) });
 });
 
 export const deleteService = asyncHandler(async (req, res) => {
@@ -336,6 +356,8 @@ export const deleteService = asyncHandler(async (req, res) => {
   if (!existing[0]) throw new AppError("Service not found.", 404);
 
   await query("DELETE FROM services WHERE id = ?", [id]);
+  invalidatePublicCatalogCache(CACHE_PREFIXES.SERVICES);
+
   await logActivity({
     adminId: req.admin.id,
     action: "service_deleted",
@@ -351,7 +373,7 @@ export const deleteService = asyncHandler(async (req, res) => {
 // --- Products ---
 export const listAdminProducts = asyncHandler(async (_req, res) => {
   const rows = await query("SELECT * FROM products ORDER BY display_order ASC, id ASC");
-  res.json({ products: rows.map(mapAdminProduct) });
+  res.json({ products: rows.map(mapProduct) });
 });
 
 export const createProduct = asyncHandler(async (req, res) => {
@@ -378,6 +400,8 @@ export const createProduct = asyncHandler(async (req, res) => {
     ]
   );
 
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PRODUCTS);
+
   await logActivity({
     adminId: req.admin.id,
     action: "product_created",
@@ -388,7 +412,7 @@ export const createProduct = asyncHandler(async (req, res) => {
   });
 
   const [created] = await query("SELECT * FROM products WHERE id = ?", [result.insertId]);
-  res.status(201).json({ product: mapAdminProduct(created) });
+  res.status(201).json({ product: mapProduct(created) });
 });
 
 export const updateProduct = asyncHandler(async (req, res) => {
@@ -418,6 +442,8 @@ export const updateProduct = asyncHandler(async (req, res) => {
     ]
   );
 
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PRODUCTS);
+
   await logActivity({
     adminId: req.admin.id,
     action: "product_updated",
@@ -428,7 +454,7 @@ export const updateProduct = asyncHandler(async (req, res) => {
   });
 
   const [updated] = await query("SELECT * FROM products WHERE id = ?", [id]);
-  res.json({ product: mapAdminProduct(updated) });
+  res.json({ product: mapProduct(updated) });
 });
 
 export const deleteProduct = asyncHandler(async (req, res) => {
@@ -437,6 +463,8 @@ export const deleteProduct = asyncHandler(async (req, res) => {
   if (!existing[0]) throw new AppError("Product not found.", 404);
 
   await query("DELETE FROM products WHERE id = ?", [id]);
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PRODUCTS);
+
   await logActivity({
     adminId: req.admin.id,
     action: "product_deleted",
@@ -456,6 +484,7 @@ export const uploadProductScreenshot = asyncHandler(async (req, res) => {
 
   const imageUrl = await persistVerifiedImage(req.file, "products");
   await query("UPDATE products SET screenshot_url = ? WHERE id = ?", [imageUrl, id]);
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PRODUCTS);
 
   await logActivity({
     adminId: req.admin.id,
@@ -471,19 +500,9 @@ export const uploadProductScreenshot = asyncHandler(async (req, res) => {
 
 // --- Portfolio ---
 export const listAdminPortfolio = asyncHandler(async (_req, res) => {
-  const [projects, images] = await Promise.all([
-    query("SELECT * FROM portfolio_projects ORDER BY display_order ASC, id ASC"),
-    query("SELECT * FROM project_images ORDER BY sort_order ASC, id ASC")
-  ]);
-
-  const byProject = new Map();
-  for (const img of images) {
-    if (!byProject.has(img.project_id)) byProject.set(img.project_id, []);
-    byProject.get(img.project_id).push(img);
-  }
-
+  const projects = await query("SELECT * FROM portfolio_projects ORDER BY display_order ASC, id ASC");
   res.json({
-    projects: projects.map((p) => mapAdminPortfolio(p, byProject.get(p.id) || []))
+    projects: await attachImagesToProjects(projects)
   });
 });
 
@@ -512,6 +531,8 @@ export const createPortfolioProject = asyncHandler(async (req, res) => {
     ]
   );
 
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PORTFOLIO);
+
   await logActivity({
     adminId: req.admin.id,
     action: "portfolio_created",
@@ -522,7 +543,7 @@ export const createPortfolioProject = asyncHandler(async (req, res) => {
   });
 
   const [created] = await query("SELECT * FROM portfolio_projects WHERE id = ?", [result.insertId]);
-  res.status(201).json({ project: mapAdminPortfolio(created, []) });
+  res.status(201).json({ project: mapPortfolio(created, []) });
 });
 
 export const updatePortfolioProject = asyncHandler(async (req, res) => {
@@ -554,6 +575,8 @@ export const updatePortfolioProject = asyncHandler(async (req, res) => {
     ]
   );
 
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PORTFOLIO);
+
   await logActivity({
     adminId: req.admin.id,
     action: "portfolio_updated",
@@ -564,10 +587,8 @@ export const updatePortfolioProject = asyncHandler(async (req, res) => {
   });
 
   const [updated] = await query("SELECT * FROM portfolio_projects WHERE id = ?", [id]);
-  const images = await query("SELECT * FROM project_images WHERE project_id = ? ORDER BY sort_order ASC", [
-    id
-  ]);
-  res.json({ project: mapAdminPortfolio(updated, images) });
+  const [withImages] = await attachImagesToProjects(updated ? [updated] : []);
+  res.json({ project: withImages });
 });
 
 export const deletePortfolioProject = asyncHandler(async (req, res) => {
@@ -576,6 +597,8 @@ export const deletePortfolioProject = asyncHandler(async (req, res) => {
   if (!existing[0]) throw new AppError("Portfolio project not found.", 404);
 
   await query("DELETE FROM portfolio_projects WHERE id = ?", [id]);
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PORTFOLIO);
+
   await logActivity({
     adminId: req.admin.id,
     action: "portfolio_deleted",
@@ -607,6 +630,8 @@ export const uploadPortfolioImage = asyncHandler(async (req, res) => {
     await query("UPDATE portfolio_projects SET cover_image_url = ? WHERE id = ?", [imageUrl, id]);
   }
 
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PORTFOLIO);
+
   await logActivity({
     adminId: req.admin.id,
     action: "portfolio_image_uploaded",
@@ -626,17 +651,44 @@ export const deletePortfolioImage = asyncHandler(async (req, res) => {
   if (!existing[0]) throw new AppError("Project image not found.", 404);
 
   await query("DELETE FROM project_images WHERE id = ?", [imageId]);
+  invalidatePublicCatalogCache(CACHE_PREFIXES.PORTFOLIO);
   res.json({ message: "Image deleted." });
 });
 
-// --- Customers ---
-export const listCustomers = asyncHandler(async (_req, res) => {
+// --- Customers (Eliminated correlated subquery N+1 via pre-aggregated LEFT JOINs) ---
+export const listCustomers = asyncHandler(async (req, res) => {
+  const q = String(req.query.q || "").trim();
+  const conditions = [];
+  const params = [];
+
+  if (q) {
+    const pattern = `${q}%`;
+    conditions.push("(c.name LIKE ? OR c.email LIKE ? OR c.phone LIKE ? OR c.organisation LIKE ?)");
+    params.push(pattern, pattern, pattern, pattern);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
   const customers = await query(
     `SELECT c.*,
-      (SELECT COUNT(*) FROM enquiries e WHERE e.customer_id = c.id) AS enquiry_count,
-      (SELECT COUNT(*) FROM quotations q WHERE q.customer_id = c.id) AS quotation_count
+      COALESCE(ec.cnt, 0) AS enquiry_count,
+      COALESCE(qc.cnt, 0) AS quotation_count
      FROM customers c
-     ORDER BY c.updated_at DESC, c.id DESC`
+     LEFT JOIN (
+       SELECT customer_id, COUNT(*) AS cnt
+       FROM enquiries
+       WHERE customer_id IS NOT NULL
+       GROUP BY customer_id
+     ) ec ON ec.customer_id = c.id
+     LEFT JOIN (
+       SELECT customer_id, COUNT(*) AS cnt
+       FROM quotations
+       WHERE customer_id IS NOT NULL
+       GROUP BY customer_id
+     ) qc ON qc.customer_id = c.id
+     ${whereClause}
+     ORDER BY c.updated_at DESC, c.id DESC`,
+    params
   );
   res.json({ customers });
 });
@@ -658,7 +710,7 @@ export const createCustomer = asyncHandler(async (req, res) => {
   });
 
   const [created] = await query("SELECT * FROM customers WHERE id = ?", [result.insertId]);
-  res.status(201).json({ customer: created });
+  res.status(201).json({ customer: { ...created, enquiry_count: 0, quotation_count: 0 } });
 });
 
 export const updateCustomer = asyncHandler(async (req, res) => {
@@ -681,34 +733,51 @@ export const updateCustomer = asyncHandler(async (req, res) => {
     ipAddress: req.ip
   });
 
-  const [updated] = await query("SELECT * FROM customers WHERE id = ?", [id]);
+  const [updated] = await query(
+    `SELECT c.*,
+      COALESCE(ec.cnt, 0) AS enquiry_count,
+      COALESCE(qc.cnt, 0) AS quotation_count
+     FROM customers c
+     LEFT JOIN (SELECT customer_id, COUNT(*) AS cnt FROM enquiries WHERE customer_id = ? GROUP BY customer_id) ec ON ec.customer_id = c.id
+     LEFT JOIN (SELECT customer_id, COUNT(*) AS cnt FROM quotations WHERE customer_id = ? GROUP BY customer_id) qc ON qc.customer_id = c.id
+     WHERE c.id = ? LIMIT 1`,
+    [id, id, id]
+  );
   res.json({ customer: updated });
 });
 
-// --- Site Content & Settings ---
+// --- Site Content & Settings (Batched multi-row upsert instead of loop queries) ---
 export const listSettings = asyncHandler(async (_req, res) => {
-  const rows = await query("SELECT * FROM site_settings ORDER BY id ASC");
-  res.json({ settings: rows });
+  const { value } = await appCache.getOrSet(
+    `${CACHE_PREFIXES.SETTINGS}list`,
+    async () => query("SELECT * FROM site_settings ORDER BY id ASC"),
+    5 * 60 * 1000
+  );
+  res.json({ settings: value });
 });
 
 export const updateSettings = asyncHandler(async (req, res) => {
   const updates = settingsUpdateSchema.parse(req.body);
-  const keys = Object.keys(updates);
+  const entries = Object.entries(updates);
 
-  for (const key of keys) {
+  if (entries.length > 0) {
+    const placeholders = entries.map(() => "(?, ?)").join(", ");
+    const params = entries.flatMap(([k, v]) => [k, v]);
     await query(
       `INSERT INTO site_settings (setting_key, setting_value)
-       VALUES (?, ?)
+       VALUES ${placeholders}
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-      [key, updates[key]]
+      params
     );
   }
+
+  invalidatePublicCatalogCache(CACHE_PREFIXES.SETTINGS);
 
   await logActivity({
     adminId: req.admin.id,
     action: "site_settings_updated",
     entityType: "site_settings",
-    details: `Updated keys: ${keys.join(", ")}`,
+    details: `Updated keys: ${entries.map(([k]) => k).join(", ")}`,
     ipAddress: req.ip
   });
 

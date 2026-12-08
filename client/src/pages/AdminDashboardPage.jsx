@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   Package,
+  Search,
   Settings,
   Users
 } from "lucide-react";
@@ -36,9 +37,26 @@ const TABS = [
   { id: "settings", label: "Content & Security", icon: Settings }
 ];
 
+function computeEnquiryKpis(rows) {
+  return {
+    total_enquiries: rows.length,
+    pending_enquiries: rows.filter((r) => r.status === "pending").length,
+    in_progress_enquiries: rows.filter((r) => r.status === "in_progress").length,
+    completed_enquiries: rows.filter((r) => r.status === "completed").length
+  };
+}
+
+function computeQuoteKpis(rows) {
+  return {
+    total_quotations: rows.length,
+    open_quotations: rows.filter((r) => r.status === "requested" || r.status === "under_review").length,
+    quoted_count: rows.filter((r) => r.status === "quoted").length
+  };
+}
+
 export default function AdminDashboardPage() {
   const { admin, logout } = useAuth();
-  const { refreshSiteData } = useSiteData();
+  const { refreshSiteData, patchSiteCache, invalidateSiteCache } = useSiteData();
   const [tab, setTab] = useState("overview");
   const [notice, setNotice] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -51,6 +69,10 @@ export default function AdminDashboardPage() {
   const [portfolio, setPortfolio] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [settingsForm, setSettingsForm] = useState({});
+
+  const [enqQuery, setEnqQuery] = useState("");
+  const [quoteQuery, setQuoteQuery] = useState("");
+  const [custQuery, setCustQuery] = useState("");
 
   const [editingEnquiry, setEditingEnquiry] = useState(null);
   const [editingQuote, setEditingQuote] = useState(null);
@@ -70,6 +92,11 @@ export default function AdminDashboardPage() {
     setNotice({ message, tone });
     setTimeout(() => setNotice(null), 5000);
   }, []);
+
+  const syncPublicCatalog = useCallback(async () => {
+    invalidateSiteCache();
+    await refreshSiteData(true);
+  }, [invalidateSiteCache, refreshSiteData]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -97,84 +124,176 @@ export default function AdminDashboardPage() {
         mappedSettings[item.setting_key] = item.setting_value;
       }
       setSettingsForm(mappedSettings);
-      await refreshSiteData();
     } catch (err) {
       notify(err.message || "Failed to load admin data.", "error");
     } finally {
       setLoading(false);
     }
-  }, [notify, refreshSiteData]);
+  }, [notify]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
 
+  const handleSearchEnquiries = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await adminApi.listEnquiries({ q: enqQuery.trim() });
+      setEnquiries(res.enquiries || []);
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleSearchQuotations = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await adminApi.listQuotations({ q: quoteQuery.trim() });
+      setQuotations(res.quotations || []);
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleSearchCustomers = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await adminApi.listCustomers({ q: custQuery.trim() });
+      setCustomers(res.customers || []);
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  // Optimistic Enquiry Update with instant KPI recalculation + rollback on error
   const handleEnquirySave = async (e) => {
     e.preventDefault();
+    const target = editingEnquiry;
+    const prevEnquiries = enquiries;
+    const prevDash = dashboard;
+
+    const nextEnquiries = enquiries.map((item) =>
+      item.id === target.id
+        ? { ...item, status: target.status, admin_notes: target.admin_notes || "" }
+        : item
+    );
+
+    setEnquiries(nextEnquiries);
+    setDashboard((curr) => ({
+      ...curr,
+      stats: { ...curr.stats, ...computeEnquiryKpis(nextEnquiries) }
+    }));
+    setEditingEnquiry(null);
+
     try {
-      await adminApi.updateEnquiry(editingEnquiry.id, {
-        status: editingEnquiry.status,
-        admin_notes: editingEnquiry.admin_notes || ""
+      const res = await adminApi.updateEnquiry(target.id, {
+        status: target.status,
+        admin_notes: target.admin_notes || ""
       });
-      setEditingEnquiry(null);
+      setEnquiries((curr) => curr.map((item) => (item.id === target.id ? res.enquiry : item)));
       notify("Enquiry status updated.");
-      await loadAll();
     } catch (err) {
+      setEnquiries(prevEnquiries);
+      setDashboard(prevDash);
+      setEditingEnquiry(target);
       notify(err.message, "error");
     }
   };
 
+  // Optimistic Quotation Update with instant KPI recalculation + rollback on error
   const handleQuoteSave = async (e) => {
     e.preventDefault();
+    const target = editingQuote;
+    const prevQuotes = quotations;
+    const prevDash = dashboard;
+
+    const payload = {
+      status: target.status,
+      quoted_amount: target.quoted_amount === "" ? null : target.quoted_amount,
+      currency: target.currency || "USD",
+      scope_summary: target.scope_summary || "",
+      admin_notes: target.admin_notes || "",
+      valid_until: target.valid_until ? String(target.valid_until).slice(0, 10) : ""
+    };
+
+    const nextQuotes = quotations.map((q) => (q.id === target.id ? { ...q, ...payload } : q));
+    setQuotations(nextQuotes);
+    setDashboard((curr) => ({
+      ...curr,
+      stats: { ...curr.stats, ...computeQuoteKpis(nextQuotes) }
+    }));
+    setEditingQuote(null);
+
     try {
-      await adminApi.updateQuotation(editingQuote.id, {
-        status: editingQuote.status,
-        quoted_amount: editingQuote.quoted_amount === "" ? null : editingQuote.quoted_amount,
-        currency: editingQuote.currency || "USD",
-        scope_summary: editingQuote.scope_summary || "",
-        admin_notes: editingQuote.admin_notes || "",
-        valid_until: editingQuote.valid_until ? String(editingQuote.valid_until).slice(0, 10) : ""
-      });
-      setEditingQuote(null);
+      const res = await adminApi.updateQuotation(target.id, payload);
+      setQuotations((curr) => curr.map((q) => (q.id === target.id ? res.quotation : q)));
       notify("Quotation updated.");
-      await loadAll();
     } catch (err) {
+      setQuotations(prevQuotes);
+      setDashboard(prevDash);
+      setEditingQuote(target);
       notify(err.message, "error");
     }
   };
 
+  // Optimistic Customer Create/Update with rollback
   const handleCustomerSave = async (e) => {
     e.preventDefault();
+    const prevCustomers = customers;
+    const prevForm = { ...customerForm };
+    const payload = {
+      name: customerForm.name,
+      email: customerForm.email,
+      phone: customerForm.phone || null,
+      organisation: customerForm.organisation || null,
+      notes: customerForm.notes || null
+    };
+
+    const tempId = customerForm.id || `temp-${Date.now()}`;
+    setCustomerForm({ id: null, name: "", email: "", phone: "", organisation: "", notes: "" });
+    setCustomers((curr) =>
+      prevForm.id
+        ? curr.map((c) => (c.id === prevForm.id ? { ...c, ...payload } : c))
+        : [{ id: tempId, enquiry_count: 0, quotation_count: 0, ...payload }, ...curr]
+    );
+
     try {
-      const payload = {
-        name: customerForm.name,
-        email: customerForm.email,
-        phone: customerForm.phone || null,
-        organisation: customerForm.organisation || null,
-        notes: customerForm.notes || null
-      };
-      if (customerForm.id) {
-        await adminApi.updateCustomer(customerForm.id, payload);
+      if (prevForm.id) {
+        const res = await adminApi.updateCustomer(prevForm.id, payload);
+        setCustomers((curr) => curr.map((c) => (c.id === prevForm.id ? res.customer : c)));
         notify("Customer record updated.");
       } else {
-        await adminApi.createCustomer(payload);
+        const res = await adminApi.createCustomer(payload);
+        setCustomers((curr) => curr.map((c) => (c.id === tempId ? res.customer : c)));
         notify("Customer record created.");
       }
-      setCustomerForm({ id: null, name: "", email: "", phone: "", organisation: "", notes: "" });
-      await loadAll();
     } catch (err) {
+      setCustomers(prevCustomers);
+      setCustomerForm(prevForm);
       notify(err.message, "error");
     }
   };
 
+  // Optimistic Site Settings Update + immediate SiteContext cache sync
   const handleSettingsSave = async (e) => {
     e.preventDefault();
+    const snapshot = { ...settingsForm };
+    patchSiteCache((curr) => ({
+      settings: { ...curr.settings, ...snapshot }
+    }));
+
     try {
-      await adminApi.updateSettings(settingsForm);
+      const res = await adminApi.updateSettings(snapshot);
+      if (res?.settings) {
+        patchSiteCache((curr) => ({
+          settings: { ...curr.settings, ...res.settings }
+        }));
+      }
+      invalidateSiteCache();
       notify("Website content & contact settings saved.");
-      await loadAll();
     } catch (err) {
       notify(err.message, "error");
+      await syncPublicCatalog();
     }
   };
 
@@ -269,15 +388,15 @@ export default function AdminDashboardPage() {
                 </div>
                 <div className="kpi-card">
                   <small>Active Services</small>
-                  <strong>{stats.active_services ?? 0}</strong>
+                  <strong>{services.filter((s) => s.is_active).length || stats.active_services || 0}</strong>
                 </div>
                 <div className="kpi-card">
                   <small>Products Listed</small>
-                  <strong>{stats.active_products ?? 0}</strong>
+                  <strong>{products.filter((p) => p.is_active).length || stats.active_products || 0}</strong>
                 </div>
                 <div className="kpi-card">
                   <small>Customers</small>
-                  <strong>{stats.total_customers ?? 0}</strong>
+                  <strong>{customers.length || stats.total_customers || 0}</strong>
                 </div>
               </div>
 
@@ -371,6 +490,18 @@ export default function AdminDashboardPage() {
               <div className="admin-panel">
                 <div className="admin-panel-head">
                   <h3>Customer & School Enquiries ({enquiries.length})</h3>
+                  <form onSubmit={handleSearchEnquiries} style={{ display: "flex", gap: 8 }}>
+                    <input
+                      type="search"
+                      placeholder="Search ref, name, org..."
+                      value={enqQuery}
+                      onChange={(e) => setEnqQuery(e.target.value)}
+                      style={{ padding: "7px 12px", borderRadius: 8, border: "1px solid var(--line-mid)", fontSize: 13 }}
+                    />
+                    <button type="submit" className="button button-outline btn-sm">
+                      <Search size={14} /> Search
+                    </button>
+                  </form>
                 </div>
                 <div className="table-wrap">
                   <table className="admin-table">
@@ -420,7 +551,7 @@ export default function AdminDashboardPage() {
                       {enquiries.length === 0 && (
                         <tr>
                           <td colSpan={5} style={{ color: "var(--ink-400)" }}>
-                            No enquiries submitted yet.
+                            No enquiries found.
                           </td>
                         </tr>
                       )}
@@ -517,6 +648,18 @@ export default function AdminDashboardPage() {
               <div className="admin-panel">
                 <div className="admin-panel-head">
                   <h3>Quotation Requests ({quotations.length})</h3>
+                  <form onSubmit={handleSearchQuotations} style={{ display: "flex", gap: 8 }}>
+                    <input
+                      type="search"
+                      placeholder="Search quote #, client..."
+                      value={quoteQuery}
+                      onChange={(e) => setQuoteQuery(e.target.value)}
+                      style={{ padding: "7px 12px", borderRadius: 8, border: "1px solid var(--line-mid)", fontSize: 13 }}
+                    />
+                    <button type="submit" className="button button-outline btn-sm">
+                      <Search size={14} /> Search
+                    </button>
+                  </form>
                 </div>
                 <div className="table-wrap">
                   <table className="admin-table">
@@ -571,7 +714,7 @@ export default function AdminDashboardPage() {
                       {quotations.length === 0 && (
                         <tr>
                           <td colSpan={6} style={{ color: "var(--ink-400)" }}>
-                            No quotation requests yet.
+                            No quotation requests found.
                           </td>
                         </tr>
                       )}
@@ -582,9 +725,15 @@ export default function AdminDashboardPage() {
             </>
           )}
 
-          {tab === "services" && <ServicesManager services={services} onRefresh={loadAll} notify={notify} />}
-          {tab === "products" && <ProductsManager products={products} onRefresh={loadAll} notify={notify} />}
-          {tab === "portfolio" && <PortfolioManager projects={portfolio} onRefresh={loadAll} notify={notify} />}
+          {tab === "services" && (
+            <ServicesManager services={services} setServices={setServices} onCatalogSync={syncPublicCatalog} notify={notify} />
+          )}
+          {tab === "products" && (
+            <ProductsManager products={products} setProducts={setProducts} onCatalogSync={syncPublicCatalog} notify={notify} />
+          )}
+          {tab === "portfolio" && (
+            <PortfolioManager projects={portfolio} setProjects={setPortfolio} onCatalogSync={syncPublicCatalog} notify={notify} />
+          )}
 
           {tab === "customers" && (
             <div style={{ display: "grid", gap: 20 }}>
@@ -651,7 +800,21 @@ export default function AdminDashboardPage() {
               </form>
 
               <div className="admin-panel">
-                <h3 style={{ marginBottom: 14 }}>Customer Directory ({customers.length})</h3>
+                <div className="admin-panel-head">
+                  <h3>Customer Directory ({customers.length})</h3>
+                  <form onSubmit={handleSearchCustomers} style={{ display: "flex", gap: 8 }}>
+                    <input
+                      type="search"
+                      placeholder="Search name, email, org..."
+                      value={custQuery}
+                      onChange={(e) => setCustQuery(e.target.value)}
+                      style={{ padding: "7px 12px", borderRadius: 8, border: "1px solid var(--line-mid)", fontSize: 13 }}
+                    />
+                    <button type="submit" className="button button-outline btn-sm">
+                      <Search size={14} /> Search
+                    </button>
+                  </form>
+                </div>
                 <div className="table-wrap">
                   <table className="admin-table">
                     <thead>

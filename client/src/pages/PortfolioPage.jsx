@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, Info, Layers3, X } from "lucide-react";
+import { ArrowUpRight, Info, Layers3, Search, X } from "lucide-react";
 import { useSiteData } from "../hooks/useSiteData.jsx";
 import { usePageMeta } from "../hooks/usePageMeta.js";
 import StatusBadge from "../components/StatusBadge.jsx";
+import LazyImage from "../components/LazyImage.jsx";
 
 const CATEGORIES = [
   "All",
@@ -17,6 +18,7 @@ const CATEGORIES = [
 export default function PortfolioPage() {
   const { portfolio } = useSiteData();
   const [selectedCategory, setSelectedCategory] = useState("All");
+  const [searchTerm, setSearchTerm] = useState("");
   const [activeProject, setActiveProject] = useState(null);
 
   usePageMeta(
@@ -25,9 +27,17 @@ export default function PortfolioPage() {
   );
 
   const filtered = useMemo(() => {
-    if (selectedCategory === "All") return portfolio;
-    return portfolio.filter((p) => p.category === selectedCategory);
-  }, [portfolio, selectedCategory]);
+    const q = searchTerm.trim().toLowerCase();
+    return portfolio.filter((p) => {
+      if (selectedCategory !== "All" && p.category !== selectedCategory) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        (p.tech_stack || []).some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [portfolio, selectedCategory, searchTerm]);
 
   return (
     <>
@@ -54,17 +64,37 @@ export default function PortfolioPage() {
             </span>
           </div>
 
-          <div className="filter-pills" role="tablist" aria-label="Filter portfolio by category">
-            {CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                className={`filter-pill ${selectedCategory === cat ? "active" : ""}`}
-                onClick={() => setSelectedCategory(cat)}
-              >
-                {cat}
-              </button>
-            ))}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 14, justifyContent: "space-between", alignItems: "center", marginBottom: 28 }}>
+            <div className="filter-pills" style={{ marginBottom: 0 }} role="tablist" aria-label="Filter portfolio by category">
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`filter-pill ${selectedCategory === cat ? "active" : ""}`}
+                  onClick={() => setSelectedCategory(cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ position: "relative", minWidth: 240 }}>
+              <Search size={15} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "var(--ink-400)" }} />
+              <input
+                type="search"
+                aria-label="Search portfolio projects"
+                placeholder="Search projects or stack..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "9px 12px 9px 34px",
+                  borderRadius: 999,
+                  border: "1px solid var(--line-mid)",
+                  fontSize: 13
+                }}
+              />
+            </div>
           </div>
 
           <div className="grid-3">
@@ -89,10 +119,9 @@ export default function PortfolioPage() {
                     }}
                   >
                     {proj.cover_image_url ? (
-                      <img
+                      <LazyImage
                         src={proj.cover_image_url}
                         alt={proj.title}
-                        loading="lazy"
                         style={{ width: "100%", height: 170, objectFit: "cover" }}
                       />
                     ) : (
@@ -161,7 +190,7 @@ export default function PortfolioPage() {
             </div>
 
             {activeProject.cover_image_url && (
-              <img
+              <LazyImage
                 src={activeProject.cover_image_url}
                 alt={activeProject.title}
                 style={{ width: "100%", borderRadius: 10, marginBottom: 16, maxHeight: 320, objectFit: "cover" }}
@@ -172,10 +201,9 @@ export default function PortfolioPage() {
               <div className="grid-2" style={{ marginBottom: 16 }}>
                 {activeProject.images.map((img) => (
                   <figure key={img.id} style={{ margin: 0 }}>
-                    <img
+                    <LazyImage
                       src={img.image_url}
                       alt={img.caption || activeProject.title}
-                      loading="lazy"
                       style={{ width: "100%", borderRadius: 8, height: 180, objectFit: "cover" }}
                     />
                     {img.caption && (

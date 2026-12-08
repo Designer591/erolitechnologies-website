@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, MessageCircle, Send } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, MessageCircle, Send } from "lucide-react";
 import { Link } from "react-router-dom";
 import { publicApi } from "../services/api.js";
 import { useSiteData } from "../hooks/useSiteData.jsx";
@@ -58,60 +58,75 @@ export default function EnquiryForm({
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
-    setResult(null);
 
-    if (form.name.trim().length < 2) {
+    const snapshot = { ...form };
+    if (snapshot.name.trim().length < 2) {
       setError("Please enter your full name.");
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(snapshot.email.trim())) {
       setError("Please enter a valid email address.");
       return;
     }
     const minLen = activeMode === "quotation" ? 15 : 10;
-    if (form.message.trim().length < minLen) {
+    if (snapshot.message.trim().length < minLen) {
       setError(`Please provide at least ${minLen} characters describing your project or requirements.`);
       return;
     }
 
+    // Optimistic UI: clear message and present immediate confirmation state while request is in flight
     setSubmitting(true);
+    setForm((prev) => ({ ...prev, message: "" }));
+    setResult({
+      type: activeMode,
+      pending: true,
+      ref: null,
+      message:
+        activeMode === "quotation"
+          ? "Sending your quotation request to EROLITECHNOLOGIES..."
+          : "Sending your enquiry to EROLITECHNOLOGIES..."
+    });
+
     try {
       if (activeMode === "quotation") {
         const res = await publicApi.submitQuotation({
-          name: form.name.trim(),
-          email: form.email.trim(),
-          phone: form.phone.trim() || null,
-          organisation: form.organisation.trim() || null,
-          service_name: form.service_name,
-          budget_range: form.budget_range,
-          requirements: form.message.trim()
+          name: snapshot.name.trim(),
+          email: snapshot.email.trim(),
+          phone: snapshot.phone.trim() || null,
+          organisation: snapshot.organisation.trim() || null,
+          service_name: snapshot.service_name,
+          budget_range: snapshot.budget_range,
+          requirements: snapshot.message.trim()
         });
         setResult({
           type: "quotation",
+          pending: false,
           ref: res.quotation?.quote_number,
           message: res.message
         });
       } else {
         const res = await publicApi.submitEnquiry({
-          name: form.name.trim(),
-          email: form.email.trim(),
-          phone: form.phone.trim() || null,
-          organisation: form.organisation.trim() || null,
-          service_name: form.service_name,
+          name: snapshot.name.trim(),
+          email: snapshot.email.trim(),
+          phone: snapshot.phone.trim() || null,
+          organisation: snapshot.organisation.trim() || null,
+          service_name: snapshot.service_name,
           enquiry_type: enquiryType,
-          budget_range: form.budget_range,
-          message: form.message.trim()
+          budget_range: snapshot.budget_range,
+          message: snapshot.message.trim()
         });
         setResult({
           type: "enquiry",
+          pending: false,
           ref: res.enquiry?.reference_code,
           message: res.message
         });
       }
-      setForm((prev) => ({ ...prev, message: "" }));
     } catch (err) {
+      // Roll back optimistic confirmation and restore unsaved form message
+      setResult(null);
+      setForm(snapshot);
       if (!err.status || err.status >= 500) {
-        // Fallback when backend API is offline (e.g., static preview)
         setError(
           `Could not reach the backend API (${err.message}). You can send this enquiry directly via WhatsApp or Email using the buttons below.`
         );
@@ -186,10 +201,24 @@ export default function EnquiryForm({
       )}
 
       {result && (
-        <div className="alert alert-success" style={{ marginBottom: 16 }}>
-          <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+        <div
+          className={`alert ${result.pending ? "alert-info" : "alert-success"}`}
+          style={{ marginBottom: 16 }}
+          aria-live="polite"
+        >
+          {result.pending ? (
+            <Loader2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+          ) : (
+            <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+          )}
           <div>
-            <strong>{result.ref ? `Reference: ${result.ref} — ` : ""}Submitted!</strong>{" "}
+            <strong>
+              {result.pending
+                ? "Submitting... "
+                : result.ref
+                ? `Reference: ${result.ref} — Submitted! `
+                : "Submitted! "}
+            </strong>
             {result.message}
           </div>
         </div>
@@ -295,7 +324,7 @@ export default function EnquiryForm({
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
         <button type="submit" className="button button-primary" style={{ flex: 1 }} disabled={submitting}>
           {submitting
-            ? "Submitting..."
+            ? "Syncing..."
             : activeMode === "quotation"
             ? "Submit Quotation Request"
             : submitLabel}

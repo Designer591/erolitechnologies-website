@@ -49,20 +49,23 @@ $mapPortfolio = static function (array $r, array $images = []): array {
 };
 
 $getSettings = static function (PDO $pdo, array $cfg): array {
-    $rows = $pdo->query('SELECT setting_key, setting_value FROM site_settings')->fetchAll();
-    $settings = [
-        'brand_name' => 'EROLITECHNOLOGIES',
-        'brand_tagline' => 'Technology That Moves Your Business Forward.',
-        'brand_status_notice' => 'Independent technology services brand · Harare, Zimbabwe',
-        'founder_name' => 'Erol Taonga Mbire',
-        'business_location' => $cfg['business_location'],
-        'contact_email' => $cfg['business_email'],
-        'whatsapp_number' => $cfg['whatsapp_number'],
-    ];
-    foreach ($rows as $row) {
-        $settings[$row['setting_key']] = $row['setting_value'];
-    }
-    return $settings;
+    $hit = false;
+    return cache_get_or_set('settings_map', 300, static function () use ($pdo, $cfg): array {
+        $rows = $pdo->query('SELECT setting_key, setting_value FROM site_settings')->fetchAll();
+        $settings = [
+            'brand_name' => 'EROLITECHNOLOGIES',
+            'brand_tagline' => 'Technology That Moves Your Business Forward.',
+            'brand_status_notice' => 'Independent technology services brand · Harare, Zimbabwe',
+            'founder_name' => 'Erol Taonga Mbire',
+            'business_location' => $cfg['business_location'],
+            'contact_email' => $cfg['business_email'],
+            'whatsapp_number' => $cfg['whatsapp_number'],
+        ];
+        foreach ($rows as $row) {
+            $settings[$row['setting_key']] = $row['setting_value'];
+        }
+        return $settings;
+    }, $hit);
 };
 
 // ---------------- PUBLIC ROUTES ----------------
@@ -72,54 +75,97 @@ if ($method === 'GET' && $route === '/health') {
 }
 
 if ($method === 'GET' && $route === '/site') {
-    $settings = $getSettings($pdo, $cfg);
-    $services = array_map($mapService, $pdo->query('SELECT * FROM services WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll());
-    $products = array_map($mapProduct, $pdo->query('SELECT * FROM products WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll());
-    $projectsRaw = $pdo->query('SELECT * FROM portfolio_projects WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll();
-    $imagesRaw = $pdo->query('SELECT * FROM project_images ORDER BY sort_order ASC, id ASC')->fetchAll();
-    $byProj = [];
-    foreach ($imagesRaw as $img) {
-        $byProj[$img['project_id']][] = $img;
-    }
-    $portfolio = array_map(fn($p) => $mapPortfolio($p, $byProj[$p['id']] ?? []), $projectsRaw);
-    send_json(compact('settings', 'services', 'products', 'portfolio'));
+    $hit = false;
+    $payload = cache_get_or_set('site_bootstrap', 300, static function () use ($pdo, $cfg, $getSettings, $mapService, $mapProduct, $mapPortfolio): array {
+        $settings = $getSettings($pdo, $cfg);
+        $services = array_map($mapService, $pdo->query('SELECT * FROM services WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll());
+        $products = array_map($mapProduct, $pdo->query('SELECT * FROM products WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll());
+        $projectsRaw = $pdo->query('SELECT * FROM portfolio_projects WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll();
+        $portfolio = attach_images_to_projects($pdo, $projectsRaw, $mapPortfolio);
+        return compact('settings', 'services', 'products', 'portfolio');
+    }, $hit);
+    header('X-Cache: ' . ($hit ? 'HIT' : 'MISS'));
+    header('Cache-Control: public, max-age=60, stale-while-revalidate=300');
+    send_json($payload);
 }
 
 if ($method === 'GET' && $route === '/services') {
-    $services = array_map($mapService, $pdo->query('SELECT * FROM services WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll());
-    send_json(['services' => $services]);
+    $cat = trim((string) ($_GET['category'] ?? 'All'));
+    $q = trim((string) ($_GET['q'] ?? ''));
+    $hit = false;
+    $key = 'services_' . sha1($cat . '|' . strtolower($q));
+    $payload = cache_get_or_set($key, 300, static function () use ($pdo, $cat, $q, $mapService): array {
+        $where = ['is_active = 1'];
+        $params = [];
+        if ($cat !== '' && $cat !== 'All') {
+            $where[] = 'category = ?';
+            $params[] = $cat;
+        }
+        if ($q !== '') {
+            $where[] = '(title LIKE ? OR category LIKE ?)';
+            $params[] = $q . '%';
+            $params[] = $q . '%';
+        }
+        $stmt = $pdo->prepare('SELECT * FROM services WHERE ' . implode(' AND ', $where) . ' ORDER BY display_order ASC, id ASC');
+        $stmt->execute($params);
+        return ['services' => array_map($mapService, $stmt->fetchAll())];
+    }, $hit);
+    header('X-Cache: ' . ($hit ? 'HIT' : 'MISS'));
+    header('Cache-Control: public, max-age=60, stale-while-revalidate=300');
+    send_json($payload);
 }
 
 if ($method === 'GET' && preg_match('#^/services/([a-z0-9-]+)$#', $route, $m)) {
-    $stmt = $pdo->prepare('SELECT * FROM services WHERE slug = ? AND is_active = 1 LIMIT 1');
-    $stmt->execute([$m[1]]);
-    $row = $stmt->fetch();
+    $hit = false;
+    $row = cache_get_or_set('service_slug_' . $m[1], 300, static function () use ($pdo, $m, $mapService) {
+        $stmt = $pdo->prepare('SELECT * FROM services WHERE slug = ? AND is_active = 1 LIMIT 1');
+        $stmt->execute([$m[1]]);
+        $found = $stmt->fetch();
+        return $found ? $mapService($found) : null;
+    }, $hit);
     if (!$row) {
         send_json(['error' => 'Service not found.'], 404);
     }
-    send_json(['service' => $mapService($row)]);
+    header('X-Cache: ' . ($hit ? 'HIT' : 'MISS'));
+    send_json(['service' => $row]);
 }
 
 if ($method === 'GET' && $route === '/products') {
-    $products = array_map($mapProduct, $pdo->query('SELECT * FROM products WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll());
-    send_json(['products' => $products]);
+    $hit = false;
+    $payload = cache_get_or_set('products_list', 300, static function () use ($pdo, $mapProduct): array {
+        $products = array_map($mapProduct, $pdo->query('SELECT * FROM products WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll());
+        return ['products' => $products];
+    }, $hit);
+    header('X-Cache: ' . ($hit ? 'HIT' : 'MISS'));
+    header('Cache-Control: public, max-age=60, stale-while-revalidate=300');
+    send_json($payload);
 }
 
 if ($method === 'GET' && $route === '/portfolio') {
-    $cat = $_GET['category'] ?? 'All';
-    if ($cat && $cat !== 'All') {
-        $stmt = $pdo->prepare('SELECT * FROM portfolio_projects WHERE is_active = 1 AND category = ? ORDER BY display_order ASC, id ASC');
-        $stmt->execute([$cat]);
+    $cat = trim((string) ($_GET['category'] ?? 'All'));
+    $q = trim((string) ($_GET['q'] ?? ''));
+    $hit = false;
+    $key = 'portfolio_' . sha1($cat . '|' . strtolower($q));
+    $payload = cache_get_or_set($key, 300, static function () use ($pdo, $cat, $q, $mapPortfolio): array {
+        $where = ['is_active = 1'];
+        $params = [];
+        if ($cat !== '' && $cat !== 'All') {
+            $where[] = 'category = ?';
+            $params[] = $cat;
+        }
+        if ($q !== '') {
+            $where[] = '(title LIKE ? OR category LIKE ?)';
+            $params[] = $q . '%';
+            $params[] = $q . '%';
+        }
+        $stmt = $pdo->prepare('SELECT * FROM portfolio_projects WHERE ' . implode(' AND ', $where) . ' ORDER BY display_order ASC, id ASC');
+        $stmt->execute($params);
         $projectsRaw = $stmt->fetchAll();
-    } else {
-        $projectsRaw = $pdo->query('SELECT * FROM portfolio_projects WHERE is_active = 1 ORDER BY display_order ASC, id ASC')->fetchAll();
-    }
-    $imagesRaw = $pdo->query('SELECT * FROM project_images ORDER BY sort_order ASC, id ASC')->fetchAll();
-    $byProj = [];
-    foreach ($imagesRaw as $img) {
-        $byProj[$img['project_id']][] = $img;
-    }
-    send_json(['projects' => array_map(fn($p) => $mapPortfolio($p, $byProj[$p['id']] ?? []), $projectsRaw)]);
+        return ['projects' => attach_images_to_projects($pdo, $projectsRaw, $mapPortfolio)];
+    }, $hit);
+    header('X-Cache: ' . ($hit ? 'HIT' : 'MISS'));
+    header('Cache-Control: public, max-age=60, stale-while-revalidate=300');
+    send_json($payload);
 }
 
 if ($method === 'POST' && $route === '/enquiries') {
@@ -144,7 +190,7 @@ if ($method === 'POST' && $route === '/enquiries') {
     $pdo->beginTransaction();
     try {
         $cid = upsert_customer($pdo, $name, $email, $phone, $org);
-        $sStmt = $pdo->prepare('SELECT id FROM services WHERE LOWER(title) = LOWER(?) LIMIT 1');
+        $sStmt = $pdo->prepare('SELECT id FROM services WHERE title = ? LIMIT 1');
         $sStmt->execute([$serviceName]);
         $svc = $sStmt->fetch();
         $serviceId = $svc ? (int) $svc['id'] : null;
@@ -189,7 +235,7 @@ if ($method === 'POST' && $route === '/quotations') {
     $pdo->beginTransaction();
     try {
         $cid = upsert_customer($pdo, $name, $email, $phone, $org);
-        $sStmt = $pdo->prepare('SELECT id FROM services WHERE LOWER(title) = LOWER(?) LIMIT 1');
+        $sStmt = $pdo->prepare('SELECT id FROM services WHERE title = ? LIMIT 1');
         $sStmt->execute([$serviceName]);
         $svc = $sStmt->fetch();
         $serviceId = $svc ? (int) $svc['id'] : null;
@@ -315,6 +361,13 @@ if (strpos($route, '/admin/') === 0) {
     }
 
     if ($method === 'GET' && $route === '/admin/enquiries') {
+        $q = trim((string) ($_GET['q'] ?? ''));
+        if ($q !== '') {
+            $p = $q . '%';
+            $stmt = $pdo->prepare('SELECT e.*, a.full_name AS assigned_admin_name FROM enquiries e LEFT JOIN admins a ON a.id = e.assigned_admin_id WHERE (e.reference_code LIKE ? OR e.name LIKE ? OR e.email LIKE ? OR e.organisation LIKE ? OR e.service_name LIKE ?) ORDER BY e.created_at DESC, e.id DESC');
+            $stmt->execute([$p, $p, $p, $p, $p]);
+            send_json(['enquiries' => $stmt->fetchAll()]);
+        }
         $stmt = $pdo->query('SELECT e.*, a.full_name AS assigned_admin_name FROM enquiries e LEFT JOIN admins a ON a.id = e.assigned_admin_id ORDER BY e.created_at DESC, e.id DESC');
         send_json(['enquiries' => $stmt->fetchAll()]);
     }
@@ -329,12 +382,19 @@ if (strpos($route, '/admin/') === 0) {
         $pdo->prepare('UPDATE enquiries SET status = ?, admin_notes = ?, assigned_admin_id = ? WHERE id = ?')
             ->execute([$d['status'], $d['admin_notes'] ?? null, $admin['id'], $id]);
         log_activity($pdo, (int) $admin['id'], 'enquiry_updated', 'enquiries', $id, "Status set to {$d['status']}");
-        $row = $pdo->prepare('SELECT * FROM enquiries WHERE id = ?');
+        $row = $pdo->prepare('SELECT e.*, a.full_name AS assigned_admin_name FROM enquiries e LEFT JOIN admins a ON a.id = e.assigned_admin_id WHERE e.id = ? LIMIT 1');
         $row->execute([$id]);
         send_json(['enquiry' => $row->fetch()]);
     }
 
     if ($method === 'GET' && $route === '/admin/quotations') {
+        $q = trim((string) ($_GET['q'] ?? ''));
+        if ($q !== '') {
+            $p = $q . '%';
+            $stmt = $pdo->prepare('SELECT q.*, a.full_name AS approved_by_name FROM quotations q LEFT JOIN admins a ON a.id = q.approved_by_admin_id WHERE (q.quote_number LIKE ? OR q.client_name LIKE ? OR q.client_email LIKE ? OR q.organisation LIKE ? OR q.service_name LIKE ?) ORDER BY q.created_at DESC, q.id DESC');
+            $stmt->execute([$p, $p, $p, $p, $p]);
+            send_json(['quotations' => $stmt->fetchAll()]);
+        }
         $rows = $pdo->query('SELECT q.*, a.full_name AS approved_by_name FROM quotations q LEFT JOIN admins a ON a.id = q.approved_by_admin_id ORDER BY q.created_at DESC, q.id DESC')->fetchAll();
         send_json(['quotations' => $rows]);
     }
@@ -370,7 +430,7 @@ if (strpos($route, '/admin/') === 0) {
             $id,
         ]);
         log_activity($pdo, (int) $admin['id'], 'quotation_updated', 'quotations', $id, "Status set to {$status}");
-        $row = $pdo->prepare('SELECT * FROM quotations WHERE id = ?');
+        $row = $pdo->prepare('SELECT q.*, a.full_name AS approved_by_name FROM quotations q LEFT JOIN admins a ON a.id = q.approved_by_admin_id WHERE q.id = ? LIMIT 1');
         $row->execute([$id]);
         send_json(['quotation' => $row->fetch()]);
     }
@@ -415,6 +475,7 @@ if (strpos($route, '/admin/') === 0) {
             isset($d['is_active']) ? (!empty($d['is_active']) ? 1 : 0) : 1,
         ]);
         $id = (int) $pdo->lastInsertId();
+        cache_invalidate_public();
         log_activity($pdo, (int) $admin['id'], 'service_created', 'services', $id, "Created service {$d['title']}");
         $row = $pdo->prepare('SELECT * FROM services WHERE id = ?');
         $row->execute([$id]);
@@ -442,6 +503,7 @@ if (strpos($route, '/admin/') === 0) {
                 !empty($d['is_active']) ? 1 : 0,
                 $id,
             ]);
+            cache_invalidate_public();
             log_activity($pdo, (int) $admin['id'], 'service_updated', 'services', $id, "Updated service {$d['title']}");
             $row = $pdo->prepare('SELECT * FROM services WHERE id = ?');
             $row->execute([$id]);
@@ -450,6 +512,7 @@ if (strpos($route, '/admin/') === 0) {
         if ($method === 'DELETE') {
             require_role($admin, ['super_admin', 'admin']);
             $pdo->prepare('DELETE FROM services WHERE id = ?')->execute([$id]);
+            cache_invalidate_public();
             log_activity($pdo, (int) $admin['id'], 'service_deleted', 'services', $id, 'Deleted service');
             send_json(['message' => 'Service deleted.']);
         }
@@ -481,6 +544,7 @@ if (strpos($route, '/admin/') === 0) {
             !empty($d['is_active']) ? 1 : 0,
         ]);
         $id = (int) $pdo->lastInsertId();
+        cache_invalidate_public();
         log_activity($pdo, (int) $admin['id'], 'product_created', 'products', $id, "Created product {$d['name']}");
         $row = $pdo->prepare('SELECT * FROM products WHERE id = ?');
         $row->execute([$id]);
@@ -507,6 +571,7 @@ if (strpos($route, '/admin/') === 0) {
                 !empty($d['is_active']) ? 1 : 0,
                 $id,
             ]);
+            cache_invalidate_public();
             log_activity($pdo, (int) $admin['id'], 'product_updated', 'products', $id, "Updated product {$d['name']}");
             $row = $pdo->prepare('SELECT * FROM products WHERE id = ?');
             $row->execute([$id]);
@@ -515,18 +580,14 @@ if (strpos($route, '/admin/') === 0) {
         if ($method === 'DELETE') {
             require_role($admin, ['super_admin', 'admin']);
             $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$id]);
+            cache_invalidate_public();
             send_json(['message' => 'Product deleted.']);
         }
     }
 
     if ($route === '/admin/portfolio' && $method === 'GET') {
         $projectsRaw = $pdo->query('SELECT * FROM portfolio_projects ORDER BY display_order ASC, id ASC')->fetchAll();
-        $imagesRaw = $pdo->query('SELECT * FROM project_images ORDER BY sort_order ASC, id ASC')->fetchAll();
-        $byProj = [];
-        foreach ($imagesRaw as $img) {
-            $byProj[$img['project_id']][] = $img;
-        }
-        send_json(['projects' => array_map(fn($p) => $mapPortfolio($p, $byProj[$p['id']] ?? []), $projectsRaw)]);
+        send_json(['projects' => attach_images_to_projects($pdo, $projectsRaw, $mapPortfolio)]);
     }
 
     if ($route === '/admin/portfolio' && $method === 'POST') {
@@ -551,6 +612,7 @@ if (strpos($route, '/admin/') === 0) {
             !empty($d['is_active']) ? 1 : 0,
         ]);
         $id = (int) $pdo->lastInsertId();
+        cache_invalidate_public();
         $row = $pdo->prepare('SELECT * FROM portfolio_projects WHERE id = ?');
         $row->execute([$id]);
         send_json(['project' => $mapPortfolio($row->fetch(), [])], 201);
@@ -577,13 +639,17 @@ if (strpos($route, '/admin/') === 0) {
                 !empty($d['is_active']) ? 1 : 0,
                 $id,
             ]);
+            cache_invalidate_public();
             $row = $pdo->prepare('SELECT * FROM portfolio_projects WHERE id = ?');
             $row->execute([$id]);
-            send_json(['project' => $mapPortfolio($row->fetch(), [])]);
+            $proj = $row->fetch();
+            $withImgs = attach_images_to_projects($pdo, $proj ? [$proj] : [], $mapPortfolio);
+            send_json(['project' => $withImgs[0] ?? null]);
         }
         if ($method === 'DELETE') {
             require_role($admin, ['super_admin', 'admin']);
             $pdo->prepare('DELETE FROM portfolio_projects WHERE id = ?')->execute([$id]);
+            cache_invalidate_public();
             send_json(['message' => 'Portfolio project deleted.']);
         }
     }
@@ -617,6 +683,7 @@ if (strpos($route, '/admin/') === 0) {
 
         if ($sub === 'products') {
             $pdo->prepare('UPDATE products SET screenshot_url = ? WHERE id = ?')->execute([$publicUrl, $id]);
+            cache_invalidate_public();
             send_json(['screenshot_url' => $publicUrl]);
         }
 
@@ -626,12 +693,28 @@ if (strpos($route, '/admin/') === 0) {
         $imgId = (int) $pdo->lastInsertId();
         $pdo->prepare('UPDATE portfolio_projects SET cover_image_url = COALESCE(cover_image_url, ?) WHERE id = ?')
             ->execute([$publicUrl, $id]);
+        cache_invalidate_public();
         send_json(['image' => ['id' => $imgId, 'project_id' => $id, 'image_url' => $publicUrl, 'caption' => $caption]], 201);
     }
 
     if ($route === '/admin/customers' && $method === 'GET') {
-        $rows = $pdo->query('SELECT c.*, (SELECT COUNT(*) FROM enquiries e WHERE e.customer_id=c.id) AS enquiry_count, (SELECT COUNT(*) FROM quotations q WHERE q.customer_id=c.id) AS quotation_count FROM customers c ORDER BY c.updated_at DESC, c.id DESC')->fetchAll();
-        send_json(['customers' => $rows]);
+        $q = trim((string) ($_GET['q'] ?? ''));
+        $whereSql = '';
+        $params = [];
+        if ($q !== '') {
+            $p = $q . '%';
+            $whereSql = 'WHERE (c.name LIKE ? OR c.email LIKE ? OR c.phone LIKE ? OR c.organisation LIKE ?)';
+            $params = [$p, $p, $p, $p];
+        }
+        $sql = "SELECT c.*, COALESCE(ec.cnt, 0) AS enquiry_count, COALESCE(qc.cnt, 0) AS quotation_count
+                FROM customers c
+                LEFT JOIN (SELECT customer_id, COUNT(*) AS cnt FROM enquiries WHERE customer_id IS NOT NULL GROUP BY customer_id) ec ON ec.customer_id = c.id
+                LEFT JOIN (SELECT customer_id, COUNT(*) AS cnt FROM quotations WHERE customer_id IS NOT NULL GROUP BY customer_id) qc ON qc.customer_id = c.id
+                {$whereSql}
+                ORDER BY c.updated_at DESC, c.id DESC";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        send_json(['customers' => $stmt->fetchAll()]);
     }
 
     if ($route === '/admin/customers' && $method === 'POST') {
@@ -642,7 +725,10 @@ if (strpos($route, '/admin/') === 0) {
         $id = (int) $pdo->lastInsertId();
         $row = $pdo->prepare('SELECT * FROM customers WHERE id = ?');
         $row->execute([$id]);
-        send_json(['customer' => $row->fetch()], 201);
+        $cust = $row->fetch();
+        $cust['enquiry_count'] = 0;
+        $cust['quotation_count'] = 0;
+        send_json(['customer' => $cust], 201);
     }
 
     if (preg_match('#^/admin/customers/(\d+)$#', $route, $m) && $method === 'PUT') {
@@ -651,8 +737,8 @@ if (strpos($route, '/admin/') === 0) {
         $d = get_json_input();
         $pdo->prepare('UPDATE customers SET name=?, email=?, phone=?, organisation=?, notes=? WHERE id=?')
             ->execute([trim((string) ($d['name'] ?? '')), strtolower(trim((string) ($d['email'] ?? ''))), $d['phone'] ?? null, $d['organisation'] ?? null, $d['notes'] ?? null, $id]);
-        $row = $pdo->prepare('SELECT * FROM customers WHERE id = ?');
-        $row->execute([$id]);
+        $row = $pdo->prepare('SELECT c.*, COALESCE(ec.cnt,0) AS enquiry_count, COALESCE(qc.cnt,0) AS quotation_count FROM customers c LEFT JOIN (SELECT customer_id, COUNT(*) AS cnt FROM enquiries WHERE customer_id=? GROUP BY customer_id) ec ON ec.customer_id=c.id LEFT JOIN (SELECT customer_id, COUNT(*) AS cnt FROM quotations WHERE customer_id=? GROUP BY customer_id) qc ON qc.customer_id=c.id WHERE c.id=? LIMIT 1');
+        $row->execute([$id, $id, $id]);
         send_json(['customer' => $row->fetch()]);
     }
 
@@ -663,12 +749,21 @@ if (strpos($route, '/admin/') === 0) {
     if ($route === '/admin/settings' && $method === 'PUT') {
         require_role($admin, ['super_admin', 'admin']);
         $updates = get_json_input();
-        $stmt = $pdo->prepare('INSERT INTO site_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)');
+        $pairs = [];
+        $params = [];
         foreach ($updates as $k => $v) {
             if (is_string($k) && is_string($v)) {
-                $stmt->execute([substr(trim($k), 0, 100), trim($v)]);
+                $pairs[] = '(?, ?)';
+                $params[] = substr(trim($k), 0, 100);
+                $params[] = trim($v);
             }
         }
+        if (count($pairs) > 0) {
+            $sql = 'INSERT INTO site_settings (setting_key, setting_value) VALUES ' . implode(', ', $pairs)
+                . ' ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)';
+            $pdo->prepare($sql)->execute($params);
+        }
+        cache_invalidate_public();
         send_json(['settings' => $getSettings($pdo, $cfg)]);
     }
 }

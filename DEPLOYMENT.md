@@ -17,8 +17,9 @@ Use this option if hosting everything directly on your InfinityFree `erolitechno
 ### 1. Create MySQL Database in InfinityFree Control Panel
 1. Log in to InfinityFree Client Area → Control Panel → **MySQL Databases**.
 2. Create a database (e.g. `epiz_XXXX_eroli`) and note the **MySQL Hostname** (e.g. `sqlXXX.infinityfree.com`), **Username**, **Password**, and **Database Name**.
-3. Open **phpMyAdmin** for that database and import:
+3. Open **phpMyAdmin** for that database and import in order:
    - `database/migrations/001_initial_schema.sql`
+   - `database/migrations/002_search_indexes.sql`
    - `database/seeds/001_seed_data.sql`
 4. Create your initial admin account by generating a bcrypt hash locally with Node or PHP:
    ```bash

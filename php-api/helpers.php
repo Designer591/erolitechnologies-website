@@ -63,6 +63,45 @@ function enforce_rate_limit(string $bucket, int $maxRequests, int $windowSeconds
     @file_put_contents($file, json_encode($hits), LOCK_EX);
 }
 
+// Lightweight file-backed TTL cache for rarely changing public catalog responses
+function cache_get_or_set(string $key, int $ttlSeconds, callable $loader, bool &$isHit = false)
+{
+    $dir = sys_get_temp_dir() . '/eroli_cache';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    $file = $dir . '/' . preg_replace('/[^a-zA-Z0-9_-]/', '_', $key) . '.json';
+
+    if (file_exists($file)) {
+        $raw = @file_get_contents($file);
+        $entry = $raw ? json_decode($raw, true) : null;
+        if (is_array($entry) && ($entry['expires_at'] ?? 0) > time()) {
+            $isHit = true;
+            return $entry['value'];
+        }
+    }
+
+    $isHit = false;
+    $value = $loader();
+    @file_put_contents($file, json_encode([
+        'expires_at' => time() + $ttlSeconds,
+        'value' => $value,
+    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), LOCK_EX);
+
+    return $value;
+}
+
+function cache_invalidate_public(): void
+{
+    $dir = sys_get_temp_dir() . '/eroli_cache';
+    if (!is_dir($dir)) {
+        return;
+    }
+    foreach (glob($dir . '/*.json') ?: [] as $file) {
+        @unlink($file);
+    }
+}
+
 function base64url_encode(string $data): string
 {
     return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
@@ -149,6 +188,25 @@ function parse_json_array(?string $raw): array
     return is_array($decoded) ? $decoded : [];
 }
 
+function attach_images_to_projects(PDO $pdo, array $projects, callable $mapper): array
+{
+    if (count($projects) === 0) {
+        return [];
+    }
+    $ids = array_map(static fn($p) => (int) $p['id'], $projects);
+    $placeholders = implode(',', array_fill(0, count($ids), '?'));
+    $stmt = $pdo->prepare("SELECT * FROM project_images WHERE project_id IN ({$placeholders}) ORDER BY sort_order ASC, id ASC");
+    $stmt->execute($ids);
+    $imagesRaw = $stmt->fetchAll();
+
+    $byProj = [];
+    foreach ($imagesRaw as $img) {
+        $byProj[$img['project_id']][] = $img;
+    }
+
+    return array_map(static fn($p) => $mapper($p, $byProj[$p['id']] ?? []), $projects);
+}
+
 function log_activity(PDO $pdo, ?int $adminId, string $action, string $entityType, ?int $entityId, ?string $details): void
 {
     try {
@@ -164,20 +222,16 @@ function log_activity(PDO $pdo, ?int $adminId, string $action, string $entityTyp
 function upsert_customer(PDO $pdo, string $name, string $email, ?string $phone, ?string $org): int
 {
     $normEmail = strtolower(trim($email));
-    $stmt = $pdo->prepare('SELECT id FROM customers WHERE email = ? LIMIT 1');
-    $stmt->execute([$normEmail]);
-    $existing = $stmt->fetch();
-
-    if ($existing) {
-        $upd = $pdo->prepare(
-            'UPDATE customers SET name = COALESCE(?, name), phone = COALESCE(?, phone), organisation = COALESCE(?, organisation) WHERE id = ?'
-        );
-        $upd->execute([$name ?: null, $phone ?: null, $org ?: null, $existing['id']]);
-        return (int) $existing['id'];
-    }
-
-    $ins = $pdo->prepare('INSERT INTO customers (name, email, phone, organisation) VALUES (?, ?, ?, ?)');
-    $ins->execute([$name, $normEmail, $phone, $org]);
+    $stmt = $pdo->prepare(
+        'INSERT INTO customers (name, email, phone, organisation)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           id = LAST_INSERT_ID(id),
+           name = COALESCE(NULLIF(VALUES(name), ""), name),
+           phone = COALESCE(VALUES(phone), phone),
+           organisation = COALESCE(VALUES(organisation), organisation)'
+    );
+    $stmt->execute([$name, $normEmail, $phone, $org]);
     return (int) $pdo->lastInsertId();
 }
 

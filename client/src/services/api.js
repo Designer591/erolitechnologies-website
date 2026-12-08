@@ -36,12 +36,23 @@ async function request(path, options = {}) {
   return response;
 }
 
+function withQuery(path, params = {}) {
+  const clean = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") clean[k] = String(v);
+  }
+  const qs = new URLSearchParams(clean).toString();
+  return `${path}${qs ? `?${qs}` : ""}`;
+}
+
 export const publicApi = {
   getBootstrap: () => request("/site"),
-  getServices: () => request("/services"),
+  getServices: (params = {}) => request(withQuery("/services", params)),
   getProducts: () => request("/products"),
-  getPortfolio: (category) =>
-    request(category && category !== "All" ? `/portfolio?category=${encodeURIComponent(category)}` : "/portfolio"),
+  getPortfolio: (params = {}) =>
+    typeof params === "string"
+      ? request(withQuery("/portfolio", params !== "All" ? { category: params } : {}))
+      : request(withQuery("/portfolio", params)),
   submitEnquiry: (payload) =>
     request("/enquiries", { method: "POST", body: JSON.stringify(payload) }),
   submitQuotation: (payload) =>
@@ -59,13 +70,10 @@ export const authApi = {
 
 export const adminApi = {
   getDashboard: () => request("/admin/dashboard"),
-  listEnquiries: (params = {}) => {
-    const qs = new URLSearchParams(params).toString();
-    return request(`/admin/enquiries${qs ? `?${qs}` : ""}`);
-  },
+  listEnquiries: (params = {}) => request(withQuery("/admin/enquiries", params)),
   updateEnquiry: (id, payload) =>
     request(`/admin/enquiries/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
-  listQuotations: () => request("/admin/quotations"),
+  listQuotations: (params = {}) => request(withQuery("/admin/quotations", params)),
   updateQuotation: (id, payload) =>
     request(`/admin/quotations/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   getQuotationPdfUrl: (id) => `${API_BASE}/admin/quotations/${id}/pdf`,
@@ -100,7 +108,7 @@ export const adminApi = {
   },
   deletePortfolioImage: (imageId) =>
     request(`/admin/portfolio/images/${imageId}`, { method: "DELETE" }),
-  listCustomers: () => request("/admin/customers"),
+  listCustomers: (params = {}) => request(withQuery("/admin/customers", params)),
   createCustomer: (payload) =>
     request("/admin/customers", { method: "POST", body: JSON.stringify(payload) }),
   updateCustomer: (id, payload) =>

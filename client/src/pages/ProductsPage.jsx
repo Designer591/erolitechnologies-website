@@ -5,6 +5,7 @@ import { useSiteData } from "../hooks/useSiteData.jsx";
 import { usePageMeta } from "../hooks/usePageMeta.js";
 import StatusBadge from "../components/StatusBadge.jsx";
 import ProductMockupModal from "../components/ProductMockupModal.jsx";
+import LazyImage from "../components/LazyImage.jsx";
 
 export default function ProductsPage() {
   const { products, buildWhatsAppUrl } = useSiteData();
@@ -53,7 +54,7 @@ export default function ProductsPage() {
 
                   <div className="product-preview-box" style={{ marginTop: 16 }}>
                     {product.screenshot_url ? (
-                      <img src={product.screenshot_url} alt={`${product.name} preview`} />
+                      <LazyImage src={product.screenshot_url} alt={`${product.name} preview`} />
                     ) : (
                       <>
                         <div className="mockup-chrome">

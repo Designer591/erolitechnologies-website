@@ -10,7 +10,7 @@ function splitLines(text) {
     .filter(Boolean);
 }
 
-export function ServicesManager({ services, onRefresh, notify }) {
+export function ServicesManager({ services, setServices, onCatalogSync, notify }) {
   const emptyForm = {
     id: null,
     title: "",
@@ -48,44 +48,90 @@ export function ServicesManager({ services, onRefresh, notify }) {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    const prevServices = services;
+    const prevForm = { ...form };
+    const payload = {
+      title: form.title,
+      category: form.category,
+      short_description: form.short_description,
+      full_description: form.full_description,
+      problems_solved: splitLines(form.problems_text),
+      deliverables: splitLines(form.deliverables_text),
+      target_customers: form.target_customers,
+      icon_name: form.icon_name,
+      display_order: Number(form.display_order || 0),
+      is_featured: form.is_featured,
+      is_active: form.is_active
+    };
+
+    const tempId = form.id || `temp-${Date.now()}`;
+    const optimisticRow = { id: tempId, ...payload };
+
     setSaving(true);
+    setForm(emptyForm);
+    setServices((curr) =>
+      prevForm.id ? curr.map((item) => (item.id === prevForm.id ? { ...item, ...payload } : item)) : [...curr, optimisticRow]
+    );
+
     try {
-      const payload = {
-        title: form.title,
-        category: form.category,
-        short_description: form.short_description,
-        full_description: form.full_description,
-        problems_solved: splitLines(form.problems_text),
-        deliverables: splitLines(form.deliverables_text),
-        target_customers: form.target_customers,
-        icon_name: form.icon_name,
-        display_order: Number(form.display_order || 0),
-        is_featured: form.is_featured,
-        is_active: form.is_active
-      };
-      if (form.id) {
-        await adminApi.updateService(form.id, payload);
+      if (prevForm.id) {
+        const res = await adminApi.updateService(prevForm.id, payload);
+        setServices((curr) => curr.map((item) => (item.id === prevForm.id ? res.service : item)));
         notify("Service updated.");
       } else {
-        await adminApi.createService(payload);
+        const res = await adminApi.createService(payload);
+        setServices((curr) => curr.map((item) => (item.id === tempId ? res.service : item)));
         notify("Service created.");
       }
-      setForm(emptyForm);
-      await onRefresh();
+      await onCatalogSync();
     } catch (err) {
+      setServices(prevServices);
+      setForm(prevForm);
       notify(err.message, "error");
     } finally {
       setSaving(false);
     }
   };
 
+  const handleToggleVisibility = async (s) => {
+    const prevServices = services;
+    const nextActive = !s.is_active;
+    setServices((curr) => curr.map((item) => (item.id === s.id ? { ...item, is_active: nextActive } : item)));
+
+    try {
+      const res = await adminApi.updateService(s.id, {
+        title: s.title,
+        category: s.category,
+        short_description: s.short_description,
+        full_description: s.full_description,
+        problems_solved: s.problems_solved || [],
+        deliverables: s.deliverables || [],
+        target_customers: s.target_customers,
+        icon_name: s.icon_name || "Code2",
+        display_order: Number(s.display_order || 0),
+        is_featured: Boolean(s.is_featured),
+        is_active: nextActive
+      });
+      setServices((curr) => curr.map((item) => (item.id === s.id ? res.service : item)));
+      notify(`Service "${s.title}" is now ${nextActive ? "visible" : "hidden"}.`);
+      await onCatalogSync();
+    } catch (err) {
+      setServices(prevServices);
+      notify(err.message, "error");
+    }
+  };
+
   const handleDelete = async (id) => {
     if (!window.confirm("Delete this service?")) return;
+    const prevServices = services;
+    setServices((curr) => curr.filter((s) => s.id !== id));
+
     try {
       await adminApi.deleteService(id);
       notify("Service deleted.");
-      await onRefresh();
+      await onCatalogSync();
     } catch (err) {
+      setServices(prevServices);
       notify(err.message, "error");
     }
   };
@@ -179,7 +225,16 @@ export function ServicesManager({ services, onRefresh, notify }) {
                     <div style={{ fontSize: 12, color: "var(--ink-500)" }}>{s.short_description}</div>
                   </td>
                   <td>{s.category}</td>
-                  <td>{s.is_active ? "Active" : "Hidden"}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="button button-outline btn-sm"
+                      onClick={() => handleToggleVisibility(s)}
+                      title="Toggle public visibility optimistically"
+                    >
+                      {s.is_active ? "Active" : "Hidden"}
+                    </button>
+                  </td>
                   <td className="admin-actions">
                     <button type="button" className="button button-outline btn-sm" onClick={() => editItem(s)}>
                       Edit
@@ -198,7 +253,7 @@ export function ServicesManager({ services, onRefresh, notify }) {
   );
 }
 
-export function ProductsManager({ products, onRefresh, notify }) {
+export function ProductsManager({ products, setProducts, onCatalogSync, notify }) {
   const emptyForm = {
     id: null,
     name: "",
@@ -231,29 +286,43 @@ export function ProductsManager({ products, onRefresh, notify }) {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    const prevProducts = products;
+    const prevForm = { ...form };
+    const payload = {
+      name: form.name,
+      category: form.category,
+      tagline: form.tagline,
+      description: form.description,
+      features: splitLines(form.features_text),
+      status: form.status,
+      display_order: Number(form.display_order || 0),
+      is_featured: form.is_featured,
+      is_active: form.is_active
+    };
+
+    const tempId = form.id || `temp-${Date.now()}`;
     setSaving(true);
+    setForm(emptyForm);
+    setProducts((curr) =>
+      prevForm.id
+        ? curr.map((item) => (item.id === prevForm.id ? { ...item, ...payload } : item))
+        : [...curr, { id: tempId, ...payload }]
+    );
+
     try {
-      const payload = {
-        name: form.name,
-        category: form.category,
-        tagline: form.tagline,
-        description: form.description,
-        features: splitLines(form.features_text),
-        status: form.status,
-        display_order: Number(form.display_order || 0),
-        is_featured: form.is_featured,
-        is_active: form.is_active
-      };
-      if (form.id) {
-        await adminApi.updateProduct(form.id, payload);
+      if (prevForm.id) {
+        const res = await adminApi.updateProduct(prevForm.id, payload);
+        setProducts((curr) => curr.map((item) => (item.id === prevForm.id ? res.product : item)));
         notify("Product updated.");
       } else {
-        await adminApi.createProduct(payload);
+        const res = await adminApi.createProduct(payload);
+        setProducts((curr) => curr.map((item) => (item.id === tempId ? res.product : item)));
         notify("Product created.");
       }
-      setForm(emptyForm);
-      await onRefresh();
+      await onCatalogSync();
     } catch (err) {
+      setProducts(prevProducts);
+      setForm(prevForm);
       notify(err.message, "error");
     } finally {
       setSaving(false);
@@ -263,9 +332,12 @@ export function ProductsManager({ products, onRefresh, notify }) {
   const handleUpload = async (id, file) => {
     if (!file) return;
     try {
-      await adminApi.uploadProductScreenshot(id, file);
+      const res = await adminApi.uploadProductScreenshot(id, file);
+      setProducts((curr) =>
+        curr.map((item) => (item.id === id ? { ...item, screenshot_url: res.screenshot_url } : item))
+      );
       notify("Product screenshot uploaded.");
-      await onRefresh();
+      await onCatalogSync();
     } catch (err) {
       notify(err.message, "error");
     }
@@ -375,7 +447,7 @@ export function ProductsManager({ products, onRefresh, notify }) {
   );
 }
 
-export function PortfolioManager({ projects, onRefresh, notify }) {
+export function PortfolioManager({ projects, setProjects, onCatalogSync, notify }) {
   const emptyForm = {
     id: null,
     title: "",
@@ -406,31 +478,45 @@ export function PortfolioManager({ projects, onRefresh, notify }) {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    const prevProjects = projects;
+    const prevForm = { ...form };
+    const payload = {
+      title: form.title,
+      category: form.category,
+      description: form.description,
+      tech_stack: form.tech_text
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean),
+      completion_status: form.completion_status,
+      is_demo: form.is_demo,
+      is_featured: form.is_featured,
+      is_active: form.is_active
+    };
+
+    const tempId = form.id || `temp-${Date.now()}`;
     setSaving(true);
+    setForm(emptyForm);
+    setProjects((curr) =>
+      prevForm.id
+        ? curr.map((item) => (item.id === prevForm.id ? { ...item, ...payload } : item))
+        : [...curr, { id: tempId, images: [], ...payload }]
+    );
+
     try {
-      const payload = {
-        title: form.title,
-        category: form.category,
-        description: form.description,
-        tech_stack: form.tech_text
-          .split(",")
-          .map((t) => t.trim())
-          .filter(Boolean),
-        completion_status: form.completion_status,
-        is_demo: form.is_demo,
-        is_featured: form.is_featured,
-        is_active: form.is_active
-      };
-      if (form.id) {
-        await adminApi.updatePortfolio(form.id, payload);
+      if (prevForm.id) {
+        const res = await adminApi.updatePortfolio(prevForm.id, payload);
+        setProjects((curr) => curr.map((item) => (item.id === prevForm.id ? res.project : item)));
         notify("Portfolio project updated.");
       } else {
-        await adminApi.createPortfolio(payload);
+        const res = await adminApi.createPortfolio(payload);
+        setProjects((curr) => curr.map((item) => (item.id === tempId ? res.project : item)));
         notify("Portfolio project added.");
       }
-      setForm(emptyForm);
-      await onRefresh();
+      await onCatalogSync();
     } catch (err) {
+      setProjects(prevProjects);
+      setForm(prevForm);
       notify(err.message, "error");
     } finally {
       setSaving(false);
@@ -440,9 +526,20 @@ export function PortfolioManager({ projects, onRefresh, notify }) {
   const handleUpload = async (id, file) => {
     if (!file) return;
     try {
-      await adminApi.uploadPortfolioImage(id, file);
+      const res = await adminApi.uploadPortfolioImage(id, file);
+      setProjects((curr) =>
+        curr.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                cover_image_url: item.cover_image_url || res.image?.image_url,
+                images: [...(item.images || []), res.image]
+              }
+            : item
+        )
+      );
       notify("Project screenshot uploaded.");
-      await onRefresh();
+      await onCatalogSync();
     } catch (err) {
       notify(err.message, "error");
     }
@@ -450,11 +547,15 @@ export function PortfolioManager({ projects, onRefresh, notify }) {
 
   const handleDelete = async (id) => {
     if (!window.confirm("Delete this portfolio item?")) return;
+    const prevProjects = projects;
+    setProjects((curr) => curr.filter((p) => p.id !== id));
+
     try {
       await adminApi.deletePortfolio(id);
       notify("Portfolio project deleted.");
-      await onRefresh();
+      await onCatalogSync();
     } catch (err) {
+      setProjects(prevProjects);
       notify(err.message, "error");
     }
   };

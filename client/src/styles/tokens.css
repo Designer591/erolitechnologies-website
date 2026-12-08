@@ -1,0 +1,43 @@
+:root {
+  --font-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* EROLITECHNOLOGIES Brand Palette */
+  --navy-950: #051024;
+  --navy-900: #07152f;
+  --navy-800: #0b1d3c;
+  --navy-700: #112a55;
+  --blue-600: #0b56dc;
+  --blue-500: #1769ff;
+  --blue-400: #4288ff;
+  --blue-300: #7eb2ff;
+  --blue-100: #e9f1ff;
+  --blue-50: #f4f8ff;
+
+  --ink-900: #10213e;
+  --ink-700: #334563;
+  --ink-500: #556681;
+  --ink-400: #6f809b;
+
+  --surface-white: #ffffff;
+  --surface-pale: #f6f8fc;
+  --surface-subtle: #fbfcfe;
+  --line-light: #e5ecf6;
+  --line-mid: #d5e0ef;
+
+  --success-bg: #e8f8f0;
+  --success-fg: #0f764b;
+  --warning-bg: #fff5e5;
+  --warning-fg: #9a5b08;
+  --info-bg: #e9f1ff;
+  --info-fg: #1256c9;
+  --danger-bg: #fdeeee;
+  --danger-fg: #b42318;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --shadow-sm: 0 6px 20px rgba(7, 21, 47, 0.05);
+  --shadow-md: 0 18px 45px rgba(7, 21, 47, 0.08);
+  --shadow-lg: 0 28px 70px rgba(3, 12, 30, 0.24);
+}

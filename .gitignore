@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+dist/
+**/dist/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+client/.env
+client/.env.*
+server/.env
+server/.env.*
+php-api/config.local.php
+
+# Runtime uploads & database backups
+server/uploads/*
+!server/uploads/.gitkeep
+database/backups/*
+!database/backups/.gitkeep
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

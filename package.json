@@ -1,0 +1,16 @@
+{
+  "name": "erolitechnologies-platform",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Official full-stack web platform for EROLITECHNOLOGIES (Harare, Zimbabwe)",
+  "scripts": {
+    "client:dev": "yarn --cwd client dev",
+    "client:build": "yarn --cwd client build",
+    "server:dev": "yarn --cwd server dev",
+    "server:start": "yarn --cwd server start",
+    "db:migrate": "yarn --cwd server db:migrate",
+    "db:seed": "yarn --cwd server db:seed",
+    "db:backup": "yarn --cwd server db:backup",
+    "test:server": "yarn --cwd server test"
+  }
+}

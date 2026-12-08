@@ -1,0 +1,39 @@
+name: CI Verify
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install and test server
+        run: |
+          yarn --cwd server install --frozen-lockfile || yarn --cwd server install
+          yarn --cwd server test
+
+      - name: Install and build client
+        run: |
+          yarn --cwd client install --frozen-lockfile || yarn --cwd client install
+          yarn --cwd client build
+
+      - name: PHP syntax check for InfinityFree adapter
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+      - run: |
+          for f in php-api/*.php; do php -l "$f"; done
